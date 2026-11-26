@@ -91,7 +91,7 @@ defineModule(sim, list(
     defineParameter("useBootstrapSE", "logical", FALSE, NA, NA,
                     "Passed to computeAnnualReport() -- see its own docstring for the",
                     "spatial-SE-vs-bootstrap-SE tradeoff."),
-    defineParameter("cellSizesM", "numeric", c(10000, 20000, 50000), NA, NA,
+    defineParameter("cellSizesM", "numeric", c(10000), NA, NA,
                     "Regional gridded-index cell sizes (m). Must match",
                     "sharedRegionalCellSizesM (sharedConfig.R, repo root)."),
 
