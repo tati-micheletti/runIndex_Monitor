@@ -84,6 +84,9 @@ defineModule(sim, list(
                     "also computes the Chain index restricted to just these years."),
     defineParameter("changeThresh", "numeric", 0.05, NA, NA,
                     "Passed to computeChangeMaps() -- prevalence-change threshold."),
+    defineParameter("extraIndexMethods", "character", character(0), NA, NA,
+                    "v6 (2026-12-09): the Monitor reports ONE combined index, the MSI (DDA/PECBMS). Default character(0) = SBI, Analytical and Chain",
+                    "are NOT computed. List any of \"SBI\", \"Analytical\", \"Chain\" here ONLY when they are explicitly asked for."),
     defineParameter("nBoot", "numeric", 999, NA, NA,
                     "Passed to computeCombinedIndex()/computeChainIndex() -- bootstrap reps."),
     defineParameter("nSim", "numeric", 1000, NA, NA,
@@ -117,8 +120,8 @@ defineModule(sim, list(
     defineParameter("uncertaintyDir", "character", NULL, NA, NA,
                     "NULL (default): no uncertainty intervals. Otherwise models_Monitor's uncertainty folder",
                     "(outputs/<run>/uncertainty): after the normal index, computeIndexUncertainty() adds",
-                    "species_index_uncertainty.csv and combined_index_uncertainty.csv (SBI and Chain, interval",
-                    "from the bootstrap replicates) next to the annual report's files and stitches the",
+                    "species_index_uncertainty.csv and combined_index_uncertainty.csv (the MSI; SBI/Chain/Analytical only if listed in",
+                    "extraIndexMethods; interval from the bootstrap replicates) next to the annual report's files and stitches the",
                     "community maps. See computeIndexUncertainty()."),
     defineParameter("uncertaintyOnly", "logical", FALSE, NA, NA,
                     "TRUE: run ONLY computeIndexUncertainty() (skip the baseline index; used by the cluster",
@@ -162,7 +165,7 @@ defineModule(sim, list(
   outputObjects = bindrows(
     createsOutput("annualReport", "list",
                   "computeAnnualReport()'s full return value -- speciesIndex,",
-                  "combinedIndex{SBI,Analytical,MSI,Chain[Restricted]}, srMap, changeMaps."),
+                  "combinedIndexMSI (and combinedIndex{SBI,Analytical,Chain[Restricted]} only if requested with extraIndexMethods; else NULL), srMap, changeMaps."),
     createsOutput("regionalIndex", "list",
                   "computeRegionalIndex()'s full return value -- gridded + smoothed",
                   "regional index rasters per cell size in cellSizesM.")
@@ -285,7 +288,8 @@ doEvent.runIndex_Monitor = function(sim, eventTime, eventType) {
         changeThresh = P(sim)$changeThresh,
         nBoot = P(sim)$nBoot,
         nSim = P(sim)$nSim,
-        useBootstrapSE = P(sim)$useBootstrapSE)
+        useBootstrapSE = P(sim)$useBootstrapSE,
+        extraIndexMethods = P(sim)$extraIndexMethods)
 
       message("\n=== Regional index maps ===")
       sim$regionalIndex <- computeRegionalIndex(
@@ -315,7 +319,8 @@ doEvent.runIndex_Monitor = function(sim, eventTime, eventType) {
         currentYear = P(sim)$currentYear,
         probs = P(sim)$uncertaintyProbs,
         nBands = P(sim)$uncertaintyBands,
-        areaMeanFile = P(sim)$uncertaintyAreaMeanFile, groupSuffix = P(sim)$groupSuffix)
+        areaMeanFile = P(sim)$uncertaintyAreaMeanFile, groupSuffix = P(sim)$groupSuffix,
+        extraIndexMethods = P(sim)$extraIndexMethods)
     },
 
     warning(noEventWarning(sim))

@@ -3,19 +3,20 @@
 #' Reads what models_Monitor's uncertainty workflow wrote (`<uncertaintyDir>/<Species>/area_mean_replicates.csv`: the
 #' country mean of the predicted probability of occurrence, for every replicate and year) and does, INSIDE each replicate:
 #'   species index   I_s,t,b = 100 * areaMean_s,t,b / areaMean_s,baseline,b          (as computeSpeciesIndex())
+#' The combined index reported by the Monitor is the MSI (below). ONLY when asked for with `extraIndexMethods` (v6, 2026-12-09), also, inside each replicate:
 #'   SBI_t,b         = exp(mean over species of log I_s,t,b)                          (as computeCombinedIndex())
 #'   Chain_t,b       = 100 at the first year, then * exp(mean over species of log(I_t+1 / I_t))   (as computeChainIndex())
-#' and only then takes the mean, median and percentile interval over replicates. A replicate is the same replicate NUMBER
+#' and then the mean, median and percentile interval over replicates. A replicate is the same replicate NUMBER
 #' for every species, but NOT the same blocks: the draw seed contains the species name (uncFit.R), so the sampling errors of the species are independent of each other (see UNCERTAINTY.md, 'What is NOT covered', item 7). The combined indices carry the model uncertainty of all species with that independence. The interval is
 #' model uncertainty given the training data -- not the species-resampling interval of computeCombinedIndex().
 #'
 #' Also stitches the community band pieces (expected richness, mean change in probability) into maps.
 #'
-#' The two DDA/PECBMS combined indices that need a standard error per species and year are also given, with the SD of the
-#' species index ACROSS REPLICATES as that standard error (the existing annual report feeds them the spatial SE of the
-#' map instead -- a different quantity): "Analytical" (Gregory et al. 2005 delta method, as computeCombinedIndexAnalytical())
-#' and "MSI" (Soldaat et al. 2017 Monte Carlo, as computeCombinedIndexMSI()). Their point estimate is the geometric mean
-#' of the replicate-mean species indices; the interval follows `probs` (normal approximation / Monte Carlo percentiles).
+#' The DDA/PECBMS combined index "MSI" (Soldaat et al. 2017 Monte Carlo, as computeCombinedIndexMSI()) needs a standard error per species
+#' and year; it is the SD of the species index ACROSS REPLICATES (the existing annual report feeds it the spatial SE of the
+#' map instead -- a different quantity). Its point estimate is the geometric mean of the replicate-mean species indices; the
+#' interval follows `probs` (Monte Carlo percentiles). "Analytical" (Gregory et al. 2005 delta method, as computeCombinedIndexAnalytical())
+#' is added only if requested with `extraIndexMethods`.
 #'
 #' Not covered here: the regional gridded index maps (computeRegionalIndex() keeps its own method).
 #'
@@ -24,6 +25,8 @@
 #' @param reportDir Character. Where the interval tables go (the annual_report folder, next to species_index.csv).
 #' @param baselineYear,currentYear Integer. Index baseline; report year of the community change maps.
 #' @param probs Numeric length 2. Interval percentiles (default 5th-95th = 90%).
+#' @param extraIndexMethods Character. Combined indices to compute IN ADDITION to the MSI (the one the Monitor reports): any of "SBI", "Chain", "Analytical".
+#'   Default `character(0)` = none (v6, 2026-12-09: computed only when explicitly asked for). "SBI"/"Chain" also write `combined_index_replicates<groupSuffix>.csv`.
 #' @param nBands Integer. Number of bands the community pieces were written in.
 #' @param areaMeanFile Character. Per-species file of replicate area means: `area_mean_replicates.csv` (all pixels of the prediction window) or
 #'   `area_mean_replicates_germany.csv` (German pixels only, from the regional step).
@@ -31,7 +34,8 @@
 #'   "_farmland" etc. reads `<uncertaintyDir>/community_farmland` and writes `combined_index_replicates_farmland.csv`. `species` must be the species of the group.
 #' @return Invisibly, a list with `species` and `combined` (data.frames), or NULL if the baseline year was not mapped.
 computeIndexUncertainty <- function(species, uncertaintyDir, reportDir, baselineYear, currentYear,
-                                     probs = c(0.05, 0.95), nBands = 16, areaMeanFile = "area_mean_replicates.csv", groupSuffix = "") {
+                                     probs = c(0.05, 0.95), nBands = 16, areaMeanFile = "area_mean_replicates.csv", groupSuffix = "",
+                                     extraIndexMethods = character(0)) {
   dir.create(reportDir, recursive = TRUE, showWarnings = FALSE)
 
   # 1. community maps: stitch the band pieces
@@ -82,28 +86,36 @@ computeIndexUncertainty <- function(species, uncertaintyDir, reportDir, baseline
   rownames(speciesTable) <- NULL
   utils::write.csv(speciesTable, file.path(reportDir, "species_index_uncertainty.csv"), row.names = FALSE)
 
-  # 4. combined indices per replicate (only replicates present for every species)
+  # 4. SBI and Chain per replicate (only replicates present for every species) -- ONLY on explicit request (extraIndexMethods).
+  # By default (v6, 2026-12-09) the Monitor reports the MSI only; nothing of SBI/Chain is computed or written.
   repsAll <- Reduce(intersect, lapply(spp, function(s) unique(am$replicate[am$species == s])))
   message("computeIndexUncertainty(): ", length(spp), " species x ", length(repsAll), " replicates common to all species")
-  rows <- lapply(repsAll, function(r) {
-    im <- matrix(NA_real_, length(spp), length(years), dimnames = list(spp, years))
-    for (s in spp) {
-      d <- idx[idx$species == s & idx$replicate == r, ]
-      im[s, ] <- d$index[match(years, d$year)]
-    }
-    sbi <- apply(im, 2, function(v) { v <- v[!is.na(v) & v > 0]; if (length(v)) exp(mean(log(v))) else NA_real_ })
-    lam <- log(im[, -1, drop = FALSE] / im[, -ncol(im), drop = FALSE])
-    chain <- c(100, 100 * exp(cumsum(colMeans(lam, na.rm = TRUE))))
-    data.frame(replicate = r, year = years, SBI = sbi, Chain = chain)
-  })
-  rep <- do.call(rbind, rows)
-  utils::write.csv(rep, file.path(uncertaintyDir, paste0("combined_index_replicates", groupSuffix, ".csv")), row.names = FALSE)
-  combined <- do.call(rbind, lapply(c("SBI", "Chain"), function(m) do.call(rbind, lapply(split(rep, rep$year), function(d) data.frame(
-    method = m, year = d$year[1], nReplicates = nrow(d), estimate = mean(d[[m]]), median = stats::median(d[[m]]),
-    lwr = q(d[[m]], probs[1]), upr = q(d[[m]], probs[2]))))))
-  rownames(combined) <- NULL
+  extras <- intersect(c("SBI", "Chain", "Analytical"), extraIndexMethods)
+  if (length(setdiff(extraIndexMethods, c("SBI", "Chain", "Analytical")))) warning("extraIndexMethods: unknown method(s) ignored: ", paste(setdiff(extraIndexMethods, c("SBI", "Chain", "Analytical")), collapse = ", "), call. = FALSE)
+  combined <- NULL
+  repMethods <- intersect(c("SBI", "Chain"), extras)
+  if (length(repMethods)) {
+    message("computeIndexUncertainty(): extra methods requested: ", paste(extras, collapse = ", "))
+    rows <- lapply(repsAll, function(r) {
+      im <- matrix(NA_real_, length(spp), length(years), dimnames = list(spp, years))
+      for (s in spp) {
+        d <- idx[idx$species == s & idx$replicate == r, ]
+        im[s, ] <- d$index[match(years, d$year)]
+      }
+      sbi <- apply(im, 2, function(v) { v <- v[!is.na(v) & v > 0]; if (length(v)) exp(mean(log(v))) else NA_real_ })
+      lam <- log(im[, -1, drop = FALSE] / im[, -ncol(im), drop = FALSE])
+      chain <- c(100, 100 * exp(cumsum(colMeans(lam, na.rm = TRUE))))
+      data.frame(replicate = r, year = years, SBI = sbi, Chain = chain)
+    })
+    rep <- do.call(rbind, rows)
+    utils::write.csv(rep[, c("replicate", "year", repMethods)], file.path(uncertaintyDir, paste0("combined_index_replicates", groupSuffix, ".csv")), row.names = FALSE)
+    combined <- do.call(rbind, lapply(repMethods, function(m) do.call(rbind, lapply(split(rep, rep$year), function(d) data.frame(
+      method = m, year = d$year[1], nReplicates = nrow(d), estimate = mean(d[[m]]), median = stats::median(d[[m]]),
+      lwr = q(d[[m]], probs[1]), upr = q(d[[m]], probs[2]))))))
+    rownames(combined) <- NULL
+  }
 
-  # 5. Analytical and MSI: standard error of each species index = SD across replicates
+  # 5. MSI (always) and Analytical (only if requested): standard error of each species index = SD across replicates
   indexMean <- tapply(idx$index, list(idx$species, idx$year), mean)
   indexSd <- tapply(idx$index, list(idx$species, idx$year), stats::sd)
   zq <- stats::qnorm(probs)
@@ -116,7 +128,7 @@ computeIndexUncertainty <- function(species, uncertaintyDir, reportDir, baseline
     est <- exp(mean(log(ix)))
     seA <- sqrt((est^2 / nT^2) * sum(se^2 / ix^2))
     sims <- vapply(seq_len(1000), function(i) exp(mean(stats::rnorm(nT, mean = log(ix), sd = se / ix))), numeric(1))
-    rbind(data.frame(method = "Analytical", year = as.integer(yr), nReplicates = length(repsAll), estimate = est, median = NA_real_,
+    rbind(if ("Analytical" %in% extras) data.frame(method = "Analytical", year = as.integer(yr), nReplicates = length(repsAll), estimate = est, median = NA_real_,
                      lwr = est + zq[1] * seA, upr = est + zq[2] * seA),
           data.frame(method = "MSI", year = as.integer(yr), nReplicates = length(repsAll), estimate = est, median = stats::median(sims),
                      lwr = q(sims, probs[1]), upr = q(sims, probs[2])))

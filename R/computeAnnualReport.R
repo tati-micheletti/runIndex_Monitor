@@ -49,6 +49,9 @@
 #' @param changeThresh Numeric. Passed to `computeChangeMaps()`.
 #' @param nBoot Integer. Passed to `computeCombinedIndex()`/`computeChainIndex()`.
 #' @param nSim Integer. Passed to `computeCombinedIndexMSI()`.
+#' @param extraIndexMethods Character. v6 (2026-12-09): the Monitor reports the MSI only. Any of "SBI", "Analytical", "Chain" is computed
+#'   (and its file written) ONLY if listed here, i.e. only when explicitly asked for. "Chain" also enables the restricted Chain check
+#'   when `restrictedYears` is given. Default `character(0)`. The notes above on the other methods apply only then.
 #' @param useBootstrapSE Logical. If TRUE, the Analytical/MSI methods' per-
 #'   species-year SE comes from `metaModel()`'s `{species}_meta_trend_boot.rds`
 #'   files (real model-fitting/bootstrap uncertainty -- see
@@ -74,7 +77,7 @@
 computeAnnualReport <- function(species, baselineYear, currentYear, allYears,
                                  metaDir, outputDir, restrictedYears = NULL,
                                  changeThresh = 0.05, nBoot = 999, nSim = 1000,
-                                 useBootstrapSE = FALSE) {
+                                 useBootstrapSE = FALSE, extraIndexMethods = character(0)) {
 
   dir.create(outputDir, recursive = TRUE, showWarnings = FALSE)
 
@@ -113,34 +116,44 @@ computeAnnualReport <- function(species, baselineYear, currentYear, allYears,
   utils::write.csv(indexMat, file.path(outputDir, "species_index.csv"))
   message("Saved -> species_index.csv")
 
-  message("Computing combined multi-species index -- four methods...")
+  # v6 (2026-12-09): the Monitor uses ONE combined index, the DDA/PECBMS MSI. SBI, Analytical and Chain are computed ONLY when
+  # asked for with extraIndexMethods. The best estimate (column SBI of combined_index_msi.csv = geometric mean of the species indices)
+  # is the line that the figures and the Monitor draw; combined_index_sbi.csv is written only if "SBI" is requested.
+  extras <- intersect(c("SBI", "Analytical", "Chain"), extraIndexMethods)
+  if (length(setdiff(extraIndexMethods, c("SBI", "Analytical", "Chain")))) warning("extraIndexMethods: unknown method(s) ignored: ", paste(setdiff(extraIndexMethods, c("SBI", "Analytical", "Chain")), collapse = ", "), call. = FALSE)
+  message("Computing combined multi-species index -- MSI", if (length(extras)) paste0(" (+ requested: ", paste(extras, collapse = ", "), ")"), "...")
 
-  message("  (1/4) SBI (Zbinden et al. 2005) -- geometric mean, bootstrap CI")
-  combinedIndexSBI <- computeCombinedIndex(indexMat, nBoot = nBoot)
-  combinedIndexSBI$SBI_smooth <- smoothIndex(combinedIndexSBI$year, combinedIndexSBI$SBI)
-  utils::write.csv(combinedIndexSBI, file.path(outputDir, "combined_index_sbi.csv"), row.names = FALSE)
-  message("  Saved -> combined_index_sbi.csv")
-
-  message("  (2/4) Analytical (DDA/PECBMS OLD method, Gregory et al. 2005) -- delta-method CI")
-  combinedIndexAnalytical <- computeCombinedIndexAnalytical(indexMat, seIndexMat)
-  combinedIndexAnalytical$SBI_smooth <- smoothIndex(combinedIndexAnalytical$year, combinedIndexAnalytical$SBI)
-  utils::write.csv(combinedIndexAnalytical, file.path(outputDir, "combined_index_analytical.csv"), row.names = FALSE)
-  message("  Saved -> combined_index_analytical.csv")
-
-  message("  (3/4) MSI (DDA/PECBMS CURRENT standard, Soldaat et al. 2017) -- Monte Carlo CI")
+  message("  MSI (DDA/PECBMS standard, Soldaat et al. 2017) -- Monte Carlo CI")
   combinedIndexMSI <- computeCombinedIndexMSI(indexMat, seIndexMat, nSim = nSim)
   combinedIndexMSI$SBI_smooth <- smoothIndex(combinedIndexMSI$year, combinedIndexMSI$SBI)
   utils::write.csv(combinedIndexMSI, file.path(outputDir, "combined_index_msi.csv"), row.names = FALSE)
   message("  Saved -> combined_index_msi.csv")
 
-  message("  (4/4) Chain (Living Planet Index method) -- geometric mean of year-to-year log-ratios")
-  combinedIndexChain <- computeChainIndex(indexMat, nBoot = nBoot)
-  combinedIndexChain$chainIndex_smooth <- smoothIndex(combinedIndexChain$year, combinedIndexChain$chainIndex)
-  utils::write.csv(combinedIndexChain, file.path(outputDir, "combined_index_chain.csv"), row.names = FALSE)
-  message("  Saved -> combined_index_chain.csv")
+  combinedIndexSBI <- combinedIndexAnalytical <- combinedIndexChain <- NULL
+  if ("SBI" %in% extras) {
+    message("  (extra) SBI (Zbinden et al. 2005) -- geometric mean, bootstrap CI")
+    combinedIndexSBI <- computeCombinedIndex(indexMat, nBoot = nBoot)
+    combinedIndexSBI$SBI_smooth <- smoothIndex(combinedIndexSBI$year, combinedIndexSBI$SBI)
+    utils::write.csv(combinedIndexSBI, file.path(outputDir, "combined_index_sbi.csv"), row.names = FALSE)
+    message("  Saved -> combined_index_sbi.csv")
+  }
+  if ("Analytical" %in% extras) {
+    message("  (extra) Analytical (DDA/PECBMS OLD method, Gregory et al. 2005) -- delta-method CI")
+    combinedIndexAnalytical <- computeCombinedIndexAnalytical(indexMat, seIndexMat)
+    combinedIndexAnalytical$SBI_smooth <- smoothIndex(combinedIndexAnalytical$year, combinedIndexAnalytical$SBI)
+    utils::write.csv(combinedIndexAnalytical, file.path(outputDir, "combined_index_analytical.csv"), row.names = FALSE)
+    message("  Saved -> combined_index_analytical.csv")
+  }
+  if ("Chain" %in% extras) {
+    message("  (extra) Chain (Living Planet Index method) -- geometric mean of year-to-year log-ratios")
+    combinedIndexChain <- computeChainIndex(indexMat, nBoot = nBoot)
+    combinedIndexChain$chainIndex_smooth <- smoothIndex(combinedIndexChain$year, combinedIndexChain$chainIndex)
+    utils::write.csv(combinedIndexChain, file.path(outputDir, "combined_index_chain.csv"), row.names = FALSE)
+    message("  Saved -> combined_index_chain.csv")
+  }
 
   combinedIndexChainRestricted <- NULL
-  if (!is.null(restrictedYears)) {
+  if ("Chain" %in% extras && !is.null(restrictedYears)) {
     restrictedKeys <- as.character(restrictedYears)
     availableKeys <- intersect(restrictedKeys, colnames(indexMat))
     if (length(availableKeys) >= 2) {
